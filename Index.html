@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Segundos</title>
+<style>
+html{height:100%}
+body{font-family:sans-serif;margin:0;padding:16px;background:#111;color:#eee;box-sizing:border-box;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+input,button{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;font-size:16px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
+button{background:#2a7de1;border:0;font-weight:bold}
+button:disabled{opacity:.5}
+#logo{display:block;flex-shrink:0;width:calc(100% + 32px);margin:-16px -16px 10px -16px;aspect-ratio:3/1;object-fit:cover;object-position:center 68%}
+#setup{flex-shrink:0}
+#status{flex-shrink:0;font-size:17px;margin:6px 0;min-height:22px}
+#preview{flex-shrink:0;width:100%;max-height:34vh;background:#000;border-radius:8px;object-fit:contain;margin:6px 0}
+#preview[hidden]{display:none}
+#messages{flex:1;min-height:80px;overflow-y:auto;background:#1b1b1b;border:1px solid #444;border-radius:8px;padding:10px;margin:6px 0}
+.msg{padding:9px;margin:6px 0;border-radius:8px;background:#303030;overflow-wrap:anywhere}
+.mine{background:#174b75;text-align:right}
+.msg img,.msg video{max-width:100%;max-height:260px;border-radius:6px;display:block;margin:4px 0}
+.row{display:flex;gap:8px;flex-shrink:0}
+.row[hidden]{display:none}
+.row button{margin:3px 0;padding:10px 6px;font-size:15px}
+#bottom{padding-bottom:env(safe-area-inset-bottom,0px);flex-shrink:0}
+.cam{background:#444}
+.rec{background:#c0392b}
+.live{background:#d63384}
+.on{outline:3px solid #fff}
+</style>
+</head>
+<body>
+
+<img id="logo" src="segundos.jpg" alt="Segundos">
+
+<div id="setup">
+  <input id="token" type="password" placeholder="Token do bot (do @BotFather)" autocomplete="off" autocapitalize="off">
+  <input id="chat" placeholder="Chat ID" inputmode="numeric">
+  <button id="connect">Conectar</button>
+</div>
+
+<div id="status"></div>
+
+<video id="preview" autoplay muted playsinline hidden></video>
+
+<div id="messages"></div>
+
+<div id="bottom">
+  <div class="row" id="camTools" hidden>
+    <button id="btnFoto" class="cam">📸 Foto</button>
+    <button id="btnVideo" class="rec">🎥 Gravar</button>
+    <button id="btnLive" class="live">🔴 Live</button>
+    <button id="btnVirar" class="cam">🔄</button>
+  </div>
+  <div class="row">
+    <button id="btnCam" class="cam" style="width:auto" disabled>📷</button>
+    <input id="messageText" placeholder="Digite sua mensagem..." disabled>
+    <button id="sendMessage" style="width:auto" disabled>Enviar</button>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+let TOKEN = "", chat = "";
+let polling = false, pollTimer = null;
+let enviadas = [];
+let todas = [];
+let fileUrls = {};
+let ultimaAssinatura = "";
+let ultimoDigitando = 0;
+const agendadas = new Set();
+const apagadas = new Set();
+const INICIO = Math.floor(Date.now() / 1000) - 5;
+
+/* tempo até apagar: sorteado entre 10 e 15 segundos */
+const TEMPO_MIN = 10000;
+const TEMPO_MAX = 15000;
+
+/* duração de cada trecho da "live" */
+const SEGMENTO_LIVE = 10000;
+
+/* câmera */
+let stream = null;
+let facing = "environment";
+let rec = null;
+let gravando = false;
+let liveOn = false;
+let liveTimer = null;
+let cronTimer = null;
+
+function loadCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem("alarme_cfg2") || "{}");
+    $("token").value = c.token || "";
+    $("chat").value = c.chat || "";
+  } catch(e) {}
+}
+function readCfg() {
+  TOKEN = $("token").value.trim().replace(/^bot/i, "");
+  chat = $("chat").value.trim();
+  if (!TOKEN || !chat) {
+    $("status").innerText = "Preencha o token do bot e o Chat ID.";
+    return false;
+  }
+  try {
+    localStorage.setItem("alarme_cfg2", JSON.stringify({token: TOKEN, chat}));
+  } catch(e) {}
+  return true;
+}
+
+async function tg(metodo, opcoes = {}) {
+  const r = await fetch("https://api.telegram.org/bot" + TOKEN + "/" + metodo, opcoes);
+  let d = {};
+  try { d = await r.json(); } catch(e) {}
+  if (!d.ok) throw new Error(d.description || "Erro na comunicação (" + r.status + ")");
+  return d;
+}
+
+/* ---------- "digitando..." no Telegram ---------- */
+async function avisarDigitando() {
+  if (!TOKEN || $("messageText").disabled) return;
+  if (!$("messageText").value.trim()) return;
+  if (Date.now() - ultimoDigitando < 4000) return;
+  ultimoDigitando = Date.now();
+  try {
+    await tg("sendChatAction", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({chat_id: chat, action: "typing"})
+    });
+  } catch(e) {}
+}
+
+/* ---------- apagar automático ---------- */
+function agendar(id, dataMs) {
+  if (!id || agendadas.has(id)) return;
+  agendadas.add(id);
+  const tempo = TEMPO_MIN + Math.random() * (TEMPO_MAX - TEMPO_MIN);
+  const espera = Math.max(0, dataMs + tempo - Date.now());
+  setTimeout(() => apagar(id), espera);
+}
+
+async function apagar(id) {
+  apagadas.add(id);
+  render();
+  try {
+    await tg("deleteMessage", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({chat_id: chat, message_id: id})
+    });
+  } catch(e) {}
+}
+
+/* ---------- conexão ---------- */
+async function conectar() {
+  try {
+    const d = await tg("getMe");
+    $("status").innerText = "Conectado como @" + d.result.username;
+  } catch(e) {
+    $("status").innerText = "Token inválido ou sem internet: " + e.message;
+    return false;
+  }
+  $("messageText").disabled = false;
+  $("sendMessage").disabled = false;
+  $("btnCam").disabled = false;
+  carregarMensagens();
+  clearInterval(pollTimer);
+  pollTimer = setInterval(carregarMensagens, 3000);
+  return true;
+}
+
+/* ---------- enviar texto ---------- */
+async function enviarMensagem() {
+  const input = $("messageText");
+  const text = input.value.trim();
+  if (!text) return;
+  try {
+    $("sendMessage").disabled = true;
+    const d = await tg("sendMessage", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({chat_id: chat, text})
+    });
+    const id = d.result.message_id;
+    enviadas.push({id, date: Math.floor(Date.now()/1000), text, mine: true});
+    agendar(id, Date.now());
+    input.value = "";
+    ultimoDigitando = 0;
+    $("status").innerText = "Mensagem enviada.";
+    carregarMensagens();
+  } catch(e) {
+    $("status").innerText = "Erro: " + e.message;
+  } finally {
+    $("sendMessage").disabled = false;
+  }
+}
+
+/* ---------- CÂMERA ---------- */
+async function abrirCamera() {
+  if (stream) return true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $("status").innerText = "Câmera não suportada (use HTTPS e um navegador atual).";
+    return false;
+  }
+  try {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {facingMode: facing}, audio: true
+      });
+    } catch(e) {
+      /* sem microfone: tenta só vídeo */
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {facingMode: facing}, audio: false
+      });
+    }
+    $("preview").srcObject = stream;
+    $("preview").hidden = false;
+    $("camTools").hidden = false;
+    $("btnCam").classList.add("on");
+    return true;
+  } catch(e) {
+    $("status").innerText = "Não foi possível abrir a câmera: " + e.message;
+    return false;
+  }
+}
+
+function fecharCamera() {
+  if (liveOn) pararLive();
+  if (gravando) pararGravacao();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  $("preview").srcObject = null;
+  $("preview").hidden = true;
+  $("camTools").hidden = true;
+  $("btnCam").classList.remove("on");
+}
+
+async function alternarCamera() {
+  if (stream) fecharCamera(); else await abrirCamera();
+}
+
+async function virarCamera() {
+  if (!stream || gravando || liveOn) {
+    if (gravando || liveOn) $("status").innerText = "Pare a gravação antes de virar a câmera.";
+    return;
+  }
+  facing = facing === "environment" ? "user" : "environment";
+  stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  await abrirCamera();
+}
+
+/* ---------- enviar mídia ---------- */
+function registrarEnviada(d, blob, kind, texto) {
+  const id = d.result.message_id;
+  enviadas.push({
+    id, date: Math.floor(Date.now()/1000), text: texto || "",
+    mine: true, url: URL.createObjectURL(blob), kind
+  });
+  agendar(id, Date.now());
+  carregarMensagens();
+}
+
+async function enviarFoto(blob) {
+  const fd = new FormData();
+  fd.append("chat_id", chat);
+  fd.append("photo", blob, "foto.jpg");
+  try {
+    $("status").innerText = "Enviando foto...";
+    const d = await tg("sendPhoto", {method: "POST", body: fd});
+    registrarEnviada(d, blob, "image", "");
+    $("status").innerText = "Foto enviada.";
+  } catch(e) {
+    $("status").innerText = "Erro ao enviar foto: " + e.message;
+  }
+}
+
+async function enviarVideo(blob, legenda) {
+  const mp4 = (blob.type || "").includes("mp4");
+  const nome = "video." + (mp4 ? "mp4" : "webm");
+  const montar = campo => {
+    const fd = new FormData();
+    fd.append("chat_id", chat);
+    if (campo === "video") fd.append("supports_streaming", "true");
+    if (legenda) fd.append("caption", legenda);
+    fd.append(campo, blob, nome);
+    return fd;
+  };
+  try {
+    let d;
+    try {
+      d = await tg("sendVideo", {method: "POST", body: montar("video")});
+    } catch(e) {
+      /* webm costuma não ser aceito como vídeo: manda como arquivo */
+      d = await tg("sendDocument", {method: "POST", body: montar("document")});
+    }
+    registrarEnviada(d, blob, "video", legenda || "");
+    $("status").innerText = liveOn ? "🔴 AO VIVO — trecho enviado." : "Vídeo enviado.";
+  } catch(e) {
+    $("status").innerText = "Erro ao enviar vídeo: " + e.message;
+  }
+}
+
+/* ---------- FOTO ---------- */
+async function tirarFoto() {
+  if (!(await abrirCamera())) return;
+  const v = $("preview");
+  if (!v.videoWidth) {
+    $("status").innerText = "Aguarde a câmera iniciar...";
+    return;
+  }
+  const c = document.createElement("canvas");
+  c.width = v.videoWidth;
+  c.height = v.videoHeight;
+  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  c.toBlob(b => { if (b) enviarFoto(b); }, "image/jpeg", 0.9);
+}
+
+/* ---------- GRAVAÇÃO ---------- */
+function escolherMime() {
+  if (!window.MediaRecorder) return null;
+  const tipos = [
+    "video/mp4;codecs=avc1", "video/mp4",
+    "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"
+  ];
+  for (const t of tipos) if (MediaRecorder.isTypeSupported(t)) return t;
+  return "";
+}
+
+function iniciarRec(aoFim) {
+  const mime = escolherMime();
+  if (mime === null) {
+    $("status").innerText = "Gravação de vídeo não suportada neste navegador.";
+    return false;
+  }
+  const partes = [];
+  const r = new MediaRecorder(stream, mime ? {mimeType: mime} : undefined);
+  r.ondataavailable = e => { if (e.data && e.data.size) partes.push(e.data); };
+  r.onstop = () => {
+    const blob = new Blob(partes, {type: r.mimeType || mime || "video/webm"});
+    if (blob.size) aoFim(blob);
+  };
+  rec = r;
+  r.start();
+  return true;
+}
+
+function mostrarCronometro(rotulo) {
+  clearInterval(cronTimer);
+  const ini = Date.now();
+  cronTimer = setInterval(() => {
+    const s = Math.floor((Date.now() - ini) / 1000);
+    $("status").innerText = rotulo + " " + s + "s";
+  }, 500);
+}
+
+async function alternarGravacao() {
+  if (liveOn) { $("status").innerText = "Pare a live primeiro."; return; }
+  if (gravando) { pararGravacao(); return; }
+  if (!(await abrirCamera())) return;
+  if (!iniciarRec(blob => enviarVideo(blob))) return;
+  gravando = true;
+  $("btnVideo").textContent = "⏹ Parar";
+  $("btnVideo").classList.add("on");
+  mostrarCronometro("🔴 Gravando");
+}
+
+function pararGravacao() {
+  gravando = false;
+  clearInterval(cronTimer);
+  $("btnVideo").textContent = "🎥 Gravar";
+  $("btnVideo").classList.remove("on");
+  if (rec && rec.state !== "inactive") rec.stop();
+  $("status").innerText = "Enviando vídeo...";
+}
+
+/* ---------- LIVE (trechos curtos enviados em sequência) ---------- */
+function cicloLive() {
+  if (!liveOn) return;
+  const ok = iniciarRec(blob => {
+    enviarVideo(blob);
+    if (liveOn) cicloLive();
+  });
+  if (!ok) { pararLive(); return; }
+  const atual = rec;
+  liveTimer = setTimeout(() => {
+    if (atual && atual.state !== "inactive") atual.stop();
+  }, SEGMENTO_LIVE);
+}
+
+async function alternarLive() {
+  if (gravando) { $("status").innerText = "Pare a gravação primeiro."; return; }
+  if (liveOn) { pararLive(); return; }
+  if (!(await abrirCamera())) return;
+  liveOn = true;
+  $("btnLive").textContent = "⏹ Parar live";
+  $("btnLive").classList.add("on");
+  mostrarCronometro("🔴 AO VIVO");
+  cicloLive();
+}
+
+function pararLive() {
+  liveOn = false;
+  clearTimeout(liveTimer);
+  clearInterval(cronTimer);
+  $("btnLive").textContent = "🔴 Live";
+  $("btnLive").classList.remove("on");
+  if (rec && rec.state !== "inactive") rec.stop(); /* envia o último trecho */
+  $("status").innerText = "Live encerrada.";
+}
+
+/* ---------- receber arquivos ---------- */
+async function resolverArquivo(fileId) {
+  if (fileUrls[fileId]) return fileUrls[fileId];
+  const d = await tg("getFile?file_id=" + encodeURIComponent(fileId));
+  const url = "https://api.telegram.org/file/bot" + TOKEN + "/" + d.result.file_path;
+  fileUrls[fileId] = url;
+  return url;
+}
+
+/* ---------- mostrar ---------- */
+function render() {
+  const lista = todas.filter(m => !apagadas.has(m.id));
+  const assinatura = lista.map(m => m.id + "|" + m.text + "|" + (m.url || "")).join("§");
+  if (assinatura === ultimaAssinatura) return;
+  ultimaAssinatura = assinatura;
+
+  const box = $("messages");
+  const noFim = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.innerHTML = "";
+  lista.forEach(m => {
+    const div = document.createElement("div");
+    div.className = "msg" + (m.mine ? " mine" : "");
+    const hora = new Date(m.date * 1000).toLocaleTimeString("pt-BR", {hour:"2-digit", minute:"2-digit"});
+    const topo = document.createElement("div");
+    topo.textContent = hora + (m.text ? " — " + m.text : "");
+    div.appendChild(topo);
+    if (m.url) {
+      if (m.kind === "video") {
+        const vid = document.createElement("video");
+        vid.src = m.url;
+        vid.controls = true;
+        vid.playsInline = true;
+        vid.preload = "metadata";
+        div.appendChild(vid);
+      } else {
+        const img = document.createElement("img");
+        img.src = m.url;
+        img.onclick = () => window.open(m.url, "_blank");
+        div.appendChild(img);
+      }
+    }
+    box.appendChild(div);
+  });
+  if (noFim) box.scrollTop = box.scrollHeight;
+}
+
+async function carregarMensagens() {
+  if (polling) return;
+  polling = true;
+  try {
+    const d = await tg("getUpdates?limit=100");
+    const msgs = d.result
+      .map(u => u.message)
+      .filter(m => m && (m.text || m.photo || m.video || m.video_note || m.animation) &&
+                   String(m.chat.id) === chat && m.date >= INICIO && !apagadas.has(m.message_id));
+
+    const recebidas = [];
+    for (const m of msgs) {
+      const item = {id: m.message_id, date: m.date, text: m.text || m.caption || "", mine: false};
+      try {
+        if (m.photo) {
+          const maior = m.photo[m.photo.length - 1];
+          item.url = await resolverArquivo(maior.file_id);
+          item.kind = "image";
+        } else if (m.video || m.video_note || m.animation) {
+          const v = m.video || m.video_note || m.animation;
+          item.url = await resolverArquivo(v.file_id);
+          item.kind = "video";
+        }
+      } catch(e) {
+        item.text += " [mídia indisponível]";
+      }
+      recebidas.push(item);
+      agendar(item.id, m.date * 1000);
+    }
+
+    todas = recebidas.concat(enviadas).sort((a, b) => a.date - b.date).slice(-40);
+    render();
+  } catch(e) {
+    $("status").innerText = "Erro nas mensagens: " + e.message;
+  } finally {
+    polling = false;
+  }
+}
+
+$("connect").onclick = () => { if (readCfg()) conectar(); };
+$("sendMessage").onclick = enviarMensagem;
+$("btnCam").onclick = alternarCamera;
+$("btnFoto").onclick = tirarFoto;
+$("btnVideo").onclick = alternarGravacao;
+$("btnLive").onclick = alternarLive;
+$("btnVirar").onclick = virarCamera;
+$("messageText").addEventListener("input", avisarDigitando);
+$("messageText").addEventListener("keydown", e => { if (e.key === "Enter") enviarMensagem(); });
+window.addEventListener("pagehide", fecharCamera);
+
+loadCfg();
+</script>
+</body>
+</html>
