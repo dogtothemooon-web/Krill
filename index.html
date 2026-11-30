@@ -18,7 +18,7 @@ button:disabled{opacity:.5}
 .mine{background:#174b75;text-align:right}
 .msg img,.msg video{max-width:100%;max-height:260px;border-radius:6px;display:block;margin:4px 0}
 .row{display:flex;gap:8px;flex-shrink:0;padding-bottom:env(safe-area-inset-bottom,0px)}
-#btnCam{width:auto;background:#444;font-size:20px}
+#btnCam,#btnJogo{width:auto;background:#444;font-size:20px}
 
 /* ---------- tela da câmera ---------- */
 #camOverlay{position:fixed;inset:0;background:#000;z-index:50;display:flex;flex-direction:column}
@@ -36,6 +36,23 @@ button:disabled{opacity:.5}
 #camOverlay[data-modo="video"] #btnAcao{background:#e53935;background-clip:padding-box}
 #camOverlay[data-modo="live"] #btnAcao{background:#d63384;background-clip:padding-box}
 #btnAcao.gravando{border-radius:20px}
+
+/* ---------- jogo da velha ---------- */
+#jogoOverlay{position:fixed;inset:0;background:#111;z-index:40;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:calc(env(safe-area-inset-top,0px) + 16px) 16px calc(env(safe-area-inset-bottom,0px) + 16px);box-sizing:border-box}
+#jogoOverlay[hidden]{display:none}
+#jogoTitulo{font-size:24px;font-weight:bold}
+#jogoInfo{font-size:18px;min-height:48px;text-align:center;max-width:360px}
+#tabuleiro{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:min(86vw,360px)}
+.cel{aspect-ratio:1;width:auto;margin:0;padding:0;font-size:56px;line-height:1;background:#222;border:1px solid #555;color:#eee}
+.cel.x{color:#4da3ff}
+.cel.o{color:#ff6b9a}
+.cel.win{background:#1f6f43;border-color:#3ddc84}
+.cel:disabled{opacity:1}
+#jogoBtns{display:flex;flex-direction:column;gap:6px;width:min(86vw,360px)}
+#jogoBtns button{margin:0}
+#jogoBtns .sec{background:#444}
+#jogoReiniciar[hidden]{display:none}
+#jogoLegenda{font-size:14px;color:#aaa}
 </style>
 </head>
 <body>
@@ -54,6 +71,7 @@ button:disabled{opacity:.5}
 
 <div class="row">
   <button id="btnCam" disabled>📷</button>
+  <button id="btnJogo" disabled>🎮</button>
   <input id="messageText" placeholder="Digite sua mensagem..." disabled>
   <button id="sendMessage" style="width:auto" disabled>Enviar</button>
 </div>
@@ -76,6 +94,19 @@ button:disabled{opacity:.5}
     </div>
     <button id="btnAcao" aria-label="Capturar"></button>
   </div>
+</div>
+
+<!-- Jogo da velha -->
+<div id="jogoOverlay" hidden>
+  <div id="jogoTitulo">🎮 Jogo da velha</div>
+  <div id="jogoInfo"></div>
+  <div id="tabuleiro"></div>
+  <div id="jogoBtns">
+    <button id="jogoReiniciar" hidden>🔄 Reiniciar</button>
+    <button id="jogoFechar" class="sec">Voltar ao chat</button>
+    <button id="jogoEncerrar" class="sec">Encerrar jogo</button>
+  </div>
+  <div id="jogoLegenda">X = quem está do outro lado · O = você</div>
 </div>
 
 <script>
@@ -190,6 +221,7 @@ async function conectar() {
   $("messageText").disabled = false;
   $("sendMessage").disabled = false;
   $("btnCam").disabled = false;
+  $("btnJogo").disabled = false;
   carregarMensagens();
   clearInterval(pollTimer);
   pollTimer = setInterval(carregarMensagens, 3000);
@@ -445,6 +477,211 @@ function pararLive() {
   setInfo("Live encerrada.");
 }
 
+/* ---------- JOGO DA VELHA ----------
+   X = pessoa do outro lado (joga tocando nos botões da mensagem do Telegram)
+   O = você (joga tocando no tabuleiro desta página) */
+const LINHAS = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+const jogo = {ativo: false, board: Array(9).fill(""), turno: "X", fim: false, vencedor: null, linha: null, msgId: null};
+const updProcessados = new Set();
+let filaTelegram = Promise.resolve();
+
+function novoTabuleiro() {
+  jogo.board = Array(9).fill("");
+  jogo.turno = "X";
+  jogo.fim = false;
+  jogo.vencedor = null;
+  jogo.linha = null;
+}
+
+function verificarFim() {
+  for (const l of LINHAS) {
+    const [a, b, c] = l;
+    if (jogo.board[a] && jogo.board[a] === jogo.board[b] && jogo.board[a] === jogo.board[c]) {
+      jogo.fim = true; jogo.vencedor = jogo.board[a]; jogo.linha = l;
+      return;
+    }
+  }
+  if (jogo.board.every(c => c)) { jogo.fim = true; jogo.vencedor = null; }
+}
+
+function jogar(i, quem) {
+  jogo.board[i] = quem;
+  verificarFim();
+  if (!jogo.fim) jogo.turno = quem === "X" ? "O" : "X";
+  renderJogo();
+  atualizarTelegram();
+}
+
+function textoPagina() {
+  if (jogo.fim) return jogo.vencedor
+    ? "🏆 Vencedor: " + jogo.vencedor + (jogo.vencedor === "O" ? " (você)" : " (outro lado)")
+    : "🤝 Empate! Toque em Reiniciar.";
+  return jogo.turno === "O" ? "Sua vez (O)" : "Aguardando o outro lado (X)...";
+}
+
+function textoTelegram() {
+  let t = "🎮 Jogo da velha\n";
+  if (jogo.fim) {
+    t += jogo.vencedor === "X" ? "🏆 Vencedor: ❌ (você!)"
+       : jogo.vencedor === "O" ? "🏆 Vencedor: ⭕"
+       : "🤝 Empate!";
+  } else if (jogo.turno === "X") {
+    t += "Sua vez! Toque num quadrado (você é ❌)";
+  } else {
+    t += "Aguardando a jogada de ⭕...";
+  }
+  return t;
+}
+
+function tecladoTelegram() {
+  const simbolo = v => v === "X" ? "❌" : v === "O" ? "⭕" : "⬜";
+  const linhas = [];
+  for (let r = 0; r < 3; r++) {
+    linhas.push([0, 1, 2].map(c => {
+      const i = r * 3 + c;
+      return {text: simbolo(jogo.board[i]), callback_data: "jv:" + i};
+    }));
+  }
+  if (jogo.fim) linhas.push([{text: "🔄 Reiniciar", callback_data: "jv:r"}]);
+  return linhas;
+}
+
+async function enviarTabuleiro() {
+  const d = await tg("sendMessage", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({
+      chat_id: chat,
+      text: textoTelegram(),
+      reply_markup: {inline_keyboard: tecladoTelegram()}
+    })
+  });
+  jogo.msgId = d.result.message_id; /* não é apagada automaticamente */
+}
+
+function atualizarTelegram() {
+  filaTelegram = filaTelegram.then(async () => {
+    if (!jogo.ativo || !jogo.msgId) return;
+    try {
+      await tg("editMessageText", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          chat_id: chat,
+          message_id: jogo.msgId,
+          text: textoTelegram(),
+          reply_markup: {inline_keyboard: tecladoTelegram()}
+        })
+      });
+    } catch(e) {
+      if (/not modified/i.test(e.message)) return;
+      /* mensagem do jogo foi apagada no Telegram: manda uma nova */
+      try { await enviarTabuleiro(); } catch(e2) {}
+    }
+  });
+  return filaTelegram;
+}
+
+function renderJogo() {
+  const celulas = $("tabuleiro").children;
+  for (let i = 0; i < 9; i++) {
+    const v = jogo.board[i];
+    const b = celulas[i];
+    b.textContent = v;
+    b.className = "cel" + (v === "X" ? " x" : v === "O" ? " o" : "") +
+                  (jogo.linha && jogo.linha.includes(i) ? " win" : "");
+    b.disabled = !jogo.ativo || jogo.fim || !!v || jogo.turno !== "O";
+  }
+  if (jogo.ativo) {
+    $("jogoInfo").innerText = textoPagina();
+    $("jogoReiniciar").hidden = !jogo.fim;
+    if ($("jogoOverlay").hidden) $("status").innerText = "🎮 Jogo da velha: " + textoPagina();
+  }
+}
+
+function jogarNaPagina(i) {
+  if (!jogo.ativo || jogo.fim || jogo.turno !== "O" || jogo.board[i]) return;
+  jogar(i, "O");
+}
+
+function reiniciarJogo() {
+  novoTabuleiro();
+  renderJogo();
+  atualizarTelegram();
+}
+
+async function iniciarJogo() {
+  novoTabuleiro();
+  jogo.ativo = true;
+  jogo.msgId = null;
+  renderJogo();
+  try {
+    await enviarTabuleiro();
+  } catch(e) {
+    jogo.ativo = false;
+    $("jogoInfo").innerText = "Erro ao enviar para o Telegram: " + e.message;
+    $("jogoReiniciar").hidden = true;
+    renderJogo();
+  }
+}
+
+function abrirJogo() {
+  $("jogoOverlay").hidden = false;
+  if (!jogo.ativo) iniciarJogo(); else renderJogo();
+}
+
+function fecharJogo() {
+  $("jogoOverlay").hidden = true;
+  if (jogo.ativo) renderJogo();
+}
+
+async function encerrarJogo() {
+  const id = jogo.msgId;
+  jogo.ativo = false;
+  jogo.msgId = null;
+  $("jogoOverlay").hidden = true;
+  $("status").innerText = "Jogo encerrado.";
+  if (id) {
+    try {
+      await tg("deleteMessage", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({chat_id: chat, message_id: id})
+      });
+    } catch(e) {}
+  }
+}
+
+/* lê os toques do outro lado (botões da mensagem no Telegram) */
+async function processarJogo(updates) {
+  for (const u of updates) {
+    const cq = u.callback_query;
+    if (!cq || updProcessados.has(u.update_id)) continue;
+    updProcessados.add(u.update_id);
+    if (!jogo.ativo || !cq.message || cq.message.message_id !== jogo.msgId ||
+        String(cq.message.chat.id) !== chat) continue;
+
+    let aviso = "";
+    const dado = cq.data || "";
+    if (dado === "jv:r") {
+      if (jogo.fim) reiniciarJogo();
+    } else if (dado.startsWith("jv:")) {
+      const i = parseInt(dado.slice(3), 10);
+      if (jogo.fim) aviso = "O jogo terminou.";
+      else if (jogo.turno !== "X") aviso = "Aguarde a vez do ⭕";
+      else if (!(i >= 0 && i < 9) || jogo.board[i]) aviso = "Quadrado ocupado.";
+      else jogar(i, "X");
+    }
+    try {
+      await tg("answerCallbackQuery", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({callback_query_id: cq.id, text: aviso})
+      });
+    } catch(e) {}
+  }
+}
+
 /* ---------- receber arquivos ---------- */
 async function resolverArquivo(fileId) {
   if (fileUrls[fileId]) return fileUrls[fileId];
@@ -496,6 +733,9 @@ async function carregarMensagens() {
   polling = true;
   try {
     const d = await tg("getUpdates?limit=100");
+
+    try { await processarJogo(d.result); } catch(e) {}
+
     const msgs = d.result
       .map(u => u.message)
       .filter(m => m && (m.text || m.photo || m.video || m.video_note || m.animation) &&
@@ -530,12 +770,24 @@ async function carregarMensagens() {
   }
 }
 
+/* monta as 9 casas do jogo */
+for (let i = 0; i < 9; i++) {
+  const b = document.createElement("button");
+  b.className = "cel";
+  b.onclick = () => jogarNaPagina(i);
+  $("tabuleiro").appendChild(b);
+}
+
 $("connect").onclick = () => { if (readCfg()) conectar(); };
 $("sendMessage").onclick = enviarMensagem;
 $("btnCam").onclick = async () => { definirModo("foto"); await abrirCamera(); };
 $("btnFechar").onclick = fecharCamera;
 $("btnVirar").onclick = virarCamera;
 $("btnAcao").onclick = acao;
+$("btnJogo").onclick = abrirJogo;
+$("jogoFechar").onclick = fecharJogo;
+$("jogoEncerrar").onclick = encerrarJogo;
+$("jogoReiniciar").onclick = reiniciarJogo;
 document.querySelectorAll(".modo").forEach(b => b.onclick = () => definirModo(b.dataset.modo));
 $("messageText").addEventListener("input", avisarDigitando);
 $("messageText").addEventListener("keydown", e => { if (e.key === "Enter") enviarMensagem(); });
