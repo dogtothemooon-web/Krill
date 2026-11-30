@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Segundos</title>
 <style>
 html{height:100%}
@@ -13,20 +13,29 @@ button:disabled{opacity:.5}
 #logo{display:block;flex-shrink:0;width:calc(100% + 32px);margin:-16px -16px 10px -16px;aspect-ratio:3/1;object-fit:cover;object-position:center 68%}
 #setup{flex-shrink:0}
 #status{flex-shrink:0;font-size:17px;margin:6px 0;min-height:22px}
-#preview{flex-shrink:0;width:100%;max-height:34vh;background:#000;border-radius:8px;object-fit:contain;margin:6px 0}
-#preview[hidden]{display:none}
 #messages{flex:1;min-height:80px;overflow-y:auto;background:#1b1b1b;border:1px solid #444;border-radius:8px;padding:10px;margin:6px 0}
 .msg{padding:9px;margin:6px 0;border-radius:8px;background:#303030;overflow-wrap:anywhere}
 .mine{background:#174b75;text-align:right}
 .msg img,.msg video{max-width:100%;max-height:260px;border-radius:6px;display:block;margin:4px 0}
-.row{display:flex;gap:8px;flex-shrink:0}
-.row[hidden]{display:none}
-.row button{margin:3px 0;padding:10px 6px;font-size:15px}
-#bottom{padding-bottom:env(safe-area-inset-bottom,0px);flex-shrink:0}
-.cam{background:#444}
-.rec{background:#c0392b}
-.live{background:#d63384}
-.on{outline:3px solid #fff}
+.row{display:flex;gap:8px;flex-shrink:0;padding-bottom:env(safe-area-inset-bottom,0px)}
+#btnCam{width:auto;background:#444;font-size:20px}
+
+/* ---------- tela da câmera ---------- */
+#camOverlay{position:fixed;inset:0;background:#000;z-index:50;display:flex;flex-direction:column}
+#camOverlay[hidden]{display:none}
+#preview{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+#preview.espelho{transform:scaleX(-1)}
+#camTop{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:center;padding:calc(env(safe-area-inset-top,0px) + 12px) 14px 14px;background:linear-gradient(#000b,transparent)}
+#camInfo{flex:1;text-align:center;color:#fff;font-weight:bold;font-size:16px;padding:0 8px;text-shadow:0 1px 3px #000}
+.circ{width:50px;height:50px;border-radius:50%;padding:0;margin:0;background:#0008;color:#fff;font-size:22px;border:0}
+#camBottom{position:relative;z-index:2;margin-top:auto;display:flex;flex-direction:column;align-items:center;padding:14px 0 calc(env(safe-area-inset-bottom,0px) + 22px);background:linear-gradient(transparent,#000b)}
+#modos{display:flex;gap:8px}
+.modo{width:auto;margin:0;padding:8px 18px;font-size:15px;border-radius:20px;background:transparent;color:#ccc}
+.modo.sel{background:#ffffff33;color:#fff}
+#btnAcao{width:78px;height:78px;border-radius:50%;padding:0;margin:16px 0 0;background:#fff;border:5px solid #ffffff88;background-clip:padding-box;transition:border-radius .15s}
+#camOverlay[data-modo="video"] #btnAcao{background:#e53935;background-clip:padding-box}
+#camOverlay[data-modo="live"] #btnAcao{background:#d63384;background-clip:padding-box}
+#btnAcao.gravando{border-radius:20px}
 </style>
 </head>
 <body>
@@ -41,21 +50,31 @@ button:disabled{opacity:.5}
 
 <div id="status"></div>
 
-<video id="preview" autoplay muted playsinline hidden></video>
-
 <div id="messages"></div>
 
-<div id="bottom">
-  <div class="row" id="camTools" hidden>
-    <button id="btnFoto" class="cam">📸 Foto</button>
-    <button id="btnVideo" class="rec">🎥 Gravar</button>
-    <button id="btnLive" class="live">🔴 Live</button>
-    <button id="btnVirar" class="cam">🔄</button>
+<div class="row">
+  <button id="btnCam" disabled>📷</button>
+  <input id="messageText" placeholder="Digite sua mensagem..." disabled>
+  <button id="sendMessage" style="width:auto" disabled>Enviar</button>
+</div>
+
+<!-- Tela cheia da câmera -->
+<div id="camOverlay" hidden data-modo="foto">
+  <video id="preview" autoplay muted playsinline></video>
+
+  <div id="camTop">
+    <button id="btnFechar" class="circ" aria-label="Fechar">✕</button>
+    <span id="camInfo"></span>
+    <button id="btnVirar" class="circ" aria-label="Virar câmera">🔄</button>
   </div>
-  <div class="row">
-    <button id="btnCam" class="cam" style="width:auto" disabled>📷</button>
-    <input id="messageText" placeholder="Digite sua mensagem..." disabled>
-    <button id="sendMessage" style="width:auto" disabled>Enviar</button>
+
+  <div id="camBottom">
+    <div id="modos">
+      <button class="modo sel" data-modo="foto">FOTO</button>
+      <button class="modo" data-modo="video">VÍDEO</button>
+      <button class="modo" data-modo="live">LIVE</button>
+    </div>
+    <button id="btnAcao" aria-label="Capturar"></button>
   </div>
 </div>
 
@@ -82,12 +101,18 @@ const SEGMENTO_LIVE = 10000;
 
 /* câmera */
 let stream = null;
-let facing = "environment";
+let facing = "environment";   /* environment = traseira, user = frontal */
+let modo = "foto";
 let rec = null;
 let gravando = false;
 let liveOn = false;
 let liveTimer = null;
 let cronTimer = null;
+
+function setInfo(t) {
+  $("camInfo").innerText = t;
+  $("status").innerText = t;
+}
 
 function loadCfg() {
   try {
@@ -204,23 +229,24 @@ async function abrirCamera() {
     $("status").innerText = "Câmera não suportada (use HTTPS e um navegador atual).";
     return false;
   }
+  $("camOverlay").hidden = false;
   try {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: {facingMode: facing}, audio: true
+        video: {facingMode: {ideal: facing}}, audio: true
       });
     } catch(e) {
       /* sem microfone: tenta só vídeo */
       stream = await navigator.mediaDevices.getUserMedia({
-        video: {facingMode: facing}, audio: false
+        video: {facingMode: {ideal: facing}}, audio: false
       });
     }
     $("preview").srcObject = stream;
-    $("preview").hidden = false;
-    $("camTools").hidden = false;
-    $("btnCam").classList.add("on");
+    $("preview").classList.toggle("espelho", facing === "user");
+    setInfo(facing === "user" ? "Câmera frontal" : "Câmera traseira");
     return true;
   } catch(e) {
+    $("camOverlay").hidden = true;
     $("status").innerText = "Não foi possível abrir a câmera: " + e.message;
     return false;
   }
@@ -232,24 +258,38 @@ function fecharCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null;
   $("preview").srcObject = null;
-  $("preview").hidden = true;
-  $("camTools").hidden = true;
-  $("btnCam").classList.remove("on");
-}
-
-async function alternarCamera() {
-  if (stream) fecharCamera(); else await abrirCamera();
+  $("camOverlay").hidden = true;
 }
 
 async function virarCamera() {
-  if (!stream || gravando || liveOn) {
-    if (gravando || liveOn) $("status").innerText = "Pare a gravação antes de virar a câmera.";
+  if (gravando || liveOn) {
+    setInfo("Pare a gravação antes de virar a câmera.");
     return;
   }
+  const anterior = facing;
   facing = facing === "environment" ? "user" : "environment";
-  stream.getTracks().forEach(t => t.stop());
+  if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null;
-  await abrirCamera();
+  const ok = await abrirCamera();
+  if (!ok) {
+    facing = anterior;
+    await abrirCamera();
+  }
+}
+
+function definirModo(m) {
+  if (gravando || liveOn) return;
+  modo = m;
+  $("camOverlay").dataset.modo = m;
+  document.querySelectorAll(".modo").forEach(b =>
+    b.classList.toggle("sel", b.dataset.modo === m));
+  setInfo(m === "foto" ? "Foto" : m === "video" ? "Vídeo" : "Live (trechos de " + (SEGMENTO_LIVE/1000) + "s)");
+}
+
+function acao() {
+  if (modo === "foto") tirarFoto();
+  else if (modo === "video") alternarGravacao();
+  else alternarLive();
 }
 
 /* ---------- enviar mídia ---------- */
@@ -268,12 +308,12 @@ async function enviarFoto(blob) {
   fd.append("chat_id", chat);
   fd.append("photo", blob, "foto.jpg");
   try {
-    $("status").innerText = "Enviando foto...";
+    setInfo("Enviando foto...");
     const d = await tg("sendPhoto", {method: "POST", body: fd});
     registrarEnviada(d, blob, "image", "");
-    $("status").innerText = "Foto enviada.";
+    setInfo("📸 Foto enviada ✓");
   } catch(e) {
-    $("status").innerText = "Erro ao enviar foto: " + e.message;
+    setInfo("Erro ao enviar foto: " + e.message);
   }
 }
 
@@ -297,18 +337,17 @@ async function enviarVideo(blob, legenda) {
       d = await tg("sendDocument", {method: "POST", body: montar("document")});
     }
     registrarEnviada(d, blob, "video", legenda || "");
-    $("status").innerText = liveOn ? "🔴 AO VIVO — trecho enviado." : "Vídeo enviado.";
+    if (!liveOn && !gravando) setInfo("Vídeo enviado ✓");
   } catch(e) {
-    $("status").innerText = "Erro ao enviar vídeo: " + e.message;
+    setInfo("Erro ao enviar vídeo: " + e.message);
   }
 }
 
 /* ---------- FOTO ---------- */
-async function tirarFoto() {
-  if (!(await abrirCamera())) return;
+function tirarFoto() {
   const v = $("preview");
-  if (!v.videoWidth) {
-    $("status").innerText = "Aguarde a câmera iniciar...";
+  if (!stream || !v.videoWidth) {
+    setInfo("Aguarde a câmera iniciar...");
     return;
   }
   const c = document.createElement("canvas");
@@ -332,7 +371,7 @@ function escolherMime() {
 function iniciarRec(aoFim) {
   const mime = escolherMime();
   if (mime === null) {
-    $("status").innerText = "Gravação de vídeo não suportada neste navegador.";
+    setInfo("Gravação de vídeo não suportada neste navegador.");
     return false;
   }
   const partes = [];
@@ -350,30 +389,28 @@ function iniciarRec(aoFim) {
 function mostrarCronometro(rotulo) {
   clearInterval(cronTimer);
   const ini = Date.now();
+  setInfo(rotulo + " 0s");
   cronTimer = setInterval(() => {
     const s = Math.floor((Date.now() - ini) / 1000);
-    $("status").innerText = rotulo + " " + s + "s";
+    setInfo(rotulo + " " + s + "s");
   }, 500);
 }
 
-async function alternarGravacao() {
-  if (liveOn) { $("status").innerText = "Pare a live primeiro."; return; }
+function alternarGravacao() {
   if (gravando) { pararGravacao(); return; }
-  if (!(await abrirCamera())) return;
+  if (!stream) return;
   if (!iniciarRec(blob => enviarVideo(blob))) return;
   gravando = true;
-  $("btnVideo").textContent = "⏹ Parar";
-  $("btnVideo").classList.add("on");
+  $("btnAcao").classList.add("gravando");
   mostrarCronometro("🔴 Gravando");
 }
 
 function pararGravacao() {
   gravando = false;
   clearInterval(cronTimer);
-  $("btnVideo").textContent = "🎥 Gravar";
-  $("btnVideo").classList.remove("on");
+  $("btnAcao").classList.remove("gravando");
   if (rec && rec.state !== "inactive") rec.stop();
-  $("status").innerText = "Enviando vídeo...";
+  setInfo("Enviando vídeo...");
 }
 
 /* ---------- LIVE (trechos curtos enviados em sequência) ---------- */
@@ -390,13 +427,11 @@ function cicloLive() {
   }, SEGMENTO_LIVE);
 }
 
-async function alternarLive() {
-  if (gravando) { $("status").innerText = "Pare a gravação primeiro."; return; }
+function alternarLive() {
   if (liveOn) { pararLive(); return; }
-  if (!(await abrirCamera())) return;
+  if (!stream) return;
   liveOn = true;
-  $("btnLive").textContent = "⏹ Parar live";
-  $("btnLive").classList.add("on");
+  $("btnAcao").classList.add("gravando");
   mostrarCronometro("🔴 AO VIVO");
   cicloLive();
 }
@@ -405,10 +440,9 @@ function pararLive() {
   liveOn = false;
   clearTimeout(liveTimer);
   clearInterval(cronTimer);
-  $("btnLive").textContent = "🔴 Live";
-  $("btnLive").classList.remove("on");
+  $("btnAcao").classList.remove("gravando");
   if (rec && rec.state !== "inactive") rec.stop(); /* envia o último trecho */
-  $("status").innerText = "Live encerrada.";
+  setInfo("Live encerrada.");
 }
 
 /* ---------- receber arquivos ---------- */
@@ -498,11 +532,11 @@ async function carregarMensagens() {
 
 $("connect").onclick = () => { if (readCfg()) conectar(); };
 $("sendMessage").onclick = enviarMensagem;
-$("btnCam").onclick = alternarCamera;
-$("btnFoto").onclick = tirarFoto;
-$("btnVideo").onclick = alternarGravacao;
-$("btnLive").onclick = alternarLive;
+$("btnCam").onclick = async () => { definirModo("foto"); await abrirCamera(); };
+$("btnFechar").onclick = fecharCamera;
 $("btnVirar").onclick = virarCamera;
+$("btnAcao").onclick = acao;
+document.querySelectorAll(".modo").forEach(b => b.onclick = () => definirModo(b.dataset.modo));
 $("messageText").addEventListener("input", avisarDigitando);
 $("messageText").addEventListener("keydown", e => { if (e.key === "Enter") enviarMensagem(); });
 window.addEventListener("pagehide", fecharCamera);
