@@ -2,15 +2,100 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Página Excluída , fim.</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jogo da Velha</title>
 <style>
+:root{--bg:#f3efe6;--fg:#1d2a33;--line:#1d2a33;--x:#c2410c;--o:#0f6b78;--cell:#e9e3d4;--win:#f8d98a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14181c;--fg:#eee;--line:#eee;--x:#ff9966;--o:#5fd0dc;--cell:#1f262c;--win:#4a3d12}}
 html,body{height:100%}
-body{margin:0;background:#111;color:#eee;font-family:sans-serif;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;box-sizing:border-box}
-h1{font-size:clamp(40px,12vw,96px);line-height:1.1;margin:0}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:Georgia,"Times New Roman",serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:16px;box-sizing:border-box;text-align:center}
+h1{font-size:clamp(32px,9vw,56px);margin:0;line-height:1.1}
+#status{font-size:20px;min-height:28px;margin:0}
+#board{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:min(86vw,360px);aspect-ratio:1}
+.cell{border:0;border-radius:6px;background:var(--cell);font:700 clamp(48px,16vw,84px)/1 Georgia,serif;cursor:pointer;color:var(--fg);padding:0}
+.cell:focus-visible,button.reset:focus-visible{outline:3px solid var(--o);outline-offset:2px}
+.cell.x{color:var(--x)}.cell.o{color:var(--o)}
+.cell.win{background:var(--win)}
+.score{display:flex;gap:24px;font-size:18px}
+button.reset{font:inherit;font-size:18px;padding:10px 22px;border:2px solid var(--line);background:transparent;color:var(--fg);border-radius:6px;cursor:pointer}
+.modes{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.modes button,.online button,.online input{font:inherit;font-size:16px;padding:8px 14px;border:2px solid var(--line);background:transparent;color:var(--fg);border-radius:6px}
+.modes button{cursor:pointer}.modes button[aria-pressed=true]{background:var(--fg);color:var(--bg)}
+.online{display:none;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center}
+.online input{width:7ch;text-align:center}.online button{cursor:pointer}
+#info{margin:0;font-size:15px;opacity:.8;min-height:20px}
 </style>
 </head>
 <body>
-<h1>Página fora do Ar</h1>
+<h1>Jogo da Velha</h1>
+<div class="modes"><button id="mLocal" aria-pressed="true">Mesmo aparelho</button><button id="mNet" aria-pressed="false">Online (2 aparelhos)</button></div>
+<div class="online" id="online"><button id="create">Criar sala</button><span>ou</span><input id="code" inputmode="numeric" maxlength="4" placeholder="Código" aria-label="Código da sala"><button id="join">Entrar</button></div>
+<p id="info"></p>
+<p id="status" aria-live="polite"></p>
+<div id="board"></div>
+<div class="score"><span>X: <b id="sx">0</b></span><span>Empates: <b id="sd">0</b></span><span>O: <b id="so">0</b></span></div>
+<button class="reset" id="reset">Nova partida</button>
+<script>
+var L=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+var b,turn,over,sc={x:0,o:0,d:0};
+var el=document.getElementById('board'),st=document.getElementById('status');
+var cells=[];
+for(var i=0;i<9;i++){(function(i){var c=document.createElement('button');c.className='cell';c.setAttribute('aria-label','Casa '+(i+1));c.onclick=function(){play(i)};el.appendChild(c);cells.push(c)})(i)}
+var net=false,room=null,me=null,roomCode='';
+function start(){b=Array(9).fill('');turn='x';over=false;cells.forEach(function(c){c.textContent='';c.className='cell'});setStatus()}
+function setStatus(){
+ if(over)return;
+ if(net){
+  if(!room){st.textContent='Crie uma sala ou entre com um código';return}
+  st.textContent=turn===me?'Sua vez ('+me.toUpperCase()+')':'Vez do adversário ('+turn.toUpperCase()+')';
+ }else st.textContent='Vez de '+turn.toUpperCase();
+}
+function play(i){
+ if(over||b[i])return;
+ if(net){
+  if(!room||turn!==me)return;
+  room.emit('move',{i:i,m:me});
+  return;
+ }
+ apply(i,turn);
+}
+function apply(i,m){
+ if(over||b[i]||m!==turn)return;
+ b[i]=m;cells[i].textContent=m.toUpperCase();cells[i].classList.add(m);
+ var w=L.find(function(l){return l.every(function(k){return b[k]===m})});
+ if(w){over=true;w.forEach(function(k){cells[k].classList.add('win')});sc[m]++;st.textContent=(net&&m===me?'Você venceu!':net?'O adversário venceu!':m.toUpperCase()+' venceu!');upd();return}
+ if(b.every(Boolean)){over=true;sc.d++;st.textContent='Deu velha! Empate.';upd();return}
+ turn=m==='x'?'o':'x';setStatus();
+}
+var info=document.getElementById('info'),onl=document.getElementById('online');
+function setMode(n){
+ net=n;document.getElementById('mLocal').setAttribute('aria-pressed',!n);document.getElementById('mNet').setAttribute('aria-pressed',n);
+ onl.style.display=n?'flex':'none';info.textContent='';
+ if(!n&&room){try{room.leave()}catch(e){}room=null}
+ sc={x:0,o:0,d:0};upd();start();
+}
+document.getElementById('mLocal').onclick=function(){setMode(false)};
+document.getElementById('mNet').onclick=function(){setMode(true)};
+async function connect(code,mark){
+ info.textContent='Conectando...';
+ try{
+  var r=await claude.use('room');
+  if(!r){info.textContent='Online indisponível aqui. Abra a página logado na sua conta Claude.';return}
+  if(room){try{room.leave()}catch(e){}}
+  room=await r.join('velha-'+code);me=mark;roomCode=code;
+  room.on('move',function(m){var d=m.data||{};if(typeof d.i==='number'&&(d.m==='x'||d.m==='o'))apply(d.i,d.m)});
+  room.on('reset',function(){start()});
+  room.on('hi',function(m){if(!m.isMe&&me==='x'){start();room.emit('reset',{})}});
+  sc={x:0,o:0,d:0};upd();start();
+  info.textContent='Sala '+code+' · você é '+mark.toUpperCase()+(mark==='x'?'. Passe o código ao outro jogador.':'')
+  if(mark==='o')room.emit('hi',{});
+ }catch(e){room=null;info.textContent='Não foi possível conectar à sala.';setStatus()}
+}
+document.getElementById('create').onclick=function(){connect(String(1000+Math.floor(Math.random()*9000)),'x')};
+document.getElementById('join').onclick=function(){var c=document.getElementById('code').value.trim();if(/^\d{4}$/.test(c))connect(c,'o');else info.textContent='Digite o código de 4 números.'};
+function upd(){document.getElementById('sx').textContent=sc.x;document.getElementById('so').textContent=sc.o;document.getElementById('sd').textContent=sc.d}
+document.getElementById('reset').onclick=function(){if(net&&room){room.emit('reset',{})}else start()};
+start();
+</script>
 </body>
 </html>
