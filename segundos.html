@@ -10,23 +10,20 @@ body{font-family:sans-serif;margin:0;padding:16px;background:#111;color:#eee;box
 input,button{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;font-size:16px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
 button{background:#2a7de1;border:0;font-weight:bold}
 button:disabled{opacity:.5}
+button.red{background:#d33}
+button.gray{background:#444}
 #logo{display:block;flex-shrink:0;width:calc(100% + 32px);margin:-16px -16px 10px -16px;aspect-ratio:3/1;object-fit:cover;object-position:center 68%}
 #setup{flex-shrink:0}
 #status{flex-shrink:0;font-size:17px;margin:6px 0;min-height:22px}
-#preview{flex-shrink:0;width:100%;max-height:34vh;background:#000;border-radius:8px;object-fit:contain;margin:6px 0}
-#preview[hidden]{display:none}
 #messages{flex:1;min-height:80px;overflow-y:auto;background:#1b1b1b;border:1px solid #444;border-radius:8px;padding:10px;margin:6px 0}
 .msg{padding:9px;margin:6px 0;border-radius:8px;background:#303030;overflow-wrap:anywhere}
 .mine{background:#174b75;text-align:right}
 .msg img,.msg video{max-width:100%;max-height:260px;border-radius:6px;display:block;margin:4px 0}
-.row{display:flex;gap:8px;flex-shrink:0}
-.row[hidden]{display:none}
-.row button{margin:3px 0;padding:10px 6px;font-size:15px}
-#bottom{padding-bottom:env(safe-area-inset-bottom,0px);flex-shrink:0}
-.cam{background:#444}
-.rec{background:#c0392b}
-.live{background:#d63384}
-.on{outline:3px solid #fff}
+.row{display:flex;gap:8px;flex-shrink:0;padding-bottom:env(safe-area-inset-bottom,0px)}
+.cam{display:flex;flex-wrap:wrap;gap:8px;flex-shrink:0}
+.cam button{flex:1 1 40%;margin:2px 0;padding:10px;font-size:15px}
+#preview{display:none;flex-shrink:0;width:100%;max-height:150px;background:#000;border-radius:8px;object-fit:contain;margin:4px 0}
+#preview.espelho{transform:scaleX(-1)}
 </style>
 </head>
 <body>
@@ -41,22 +38,19 @@ button:disabled{opacity:.5}
 
 <div id="status"></div>
 
-<video id="preview" autoplay muted playsinline hidden></video>
+<video id="preview" muted playsinline autoplay></video>
+<div class="cam">
+  <button id="camBtn" class="gray" disabled>📷 Câmera</button>
+  <button id="flipBtn" class="gray" disabled>🔄 Trocar câmera</button>
+  <button id="recBtn" disabled>⏺ Gravar</button>
+  <button id="liveBtn" disabled>🔴 Ao vivo</button>
+</div>
 
 <div id="messages"></div>
 
-<div id="bottom">
-  <div class="row" id="camTools" hidden>
-    <button id="btnFoto" class="cam">📸 Foto</button>
-    <button id="btnVideo" class="rec">🎥 Gravar</button>
-    <button id="btnLive" class="live">🔴 Live</button>
-    <button id="btnVirar" class="cam">🔄</button>
-  </div>
-  <div class="row">
-    <button id="btnCam" class="cam" style="width:auto" disabled>📷</button>
-    <input id="messageText" placeholder="Digite sua mensagem..." disabled>
-    <button id="sendMessage" style="width:auto" disabled>Enviar</button>
-  </div>
+<div class="row">
+  <input id="messageText" placeholder="Digite sua mensagem..." disabled>
+  <button id="sendMessage" style="width:auto" disabled>Enviar</button>
 </div>
 
 <script>
@@ -76,18 +70,15 @@ const INICIO = Math.floor(Date.now() / 1000) - 5;
 /* tempo até apagar: sorteado entre 10 e 15 segundos */
 const TEMPO_MIN = 10000;
 const TEMPO_MAX = 15000;
-
-/* duração de cada trecho da "live" */
-const SEGMENTO_LIVE = 10000;
+/* duração de cada trecho no modo "ao vivo" */
+const TRECHO_MS = 5000;
 
 /* câmera */
 let stream = null;
-let facing = "environment";
-let rec = null;
+let lado = "environment";   /* "environment" = traseira, "user" = frontal */
 let gravando = false;
-let liveOn = false;
-let liveTimer = null;
-let cronTimer = null;
+let aoVivo = false;
+let recorderAtual = null;
 
 function loadCfg() {
   try {
@@ -164,7 +155,7 @@ async function conectar() {
   }
   $("messageText").disabled = false;
   $("sendMessage").disabled = false;
-  $("btnCam").disabled = false;
+  $("camBtn").disabled = false;
   carregarMensagens();
   clearInterval(pollTimer);
   pollTimer = setInterval(carregarMensagens, 3000);
@@ -197,221 +188,157 @@ async function enviarMensagem() {
   }
 }
 
-/* ---------- CÂMERA ---------- */
-async function abrirCamera() {
-  if (stream) return true;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    $("status").innerText = "Câmera não suportada (use HTTPS e um navegador atual).";
-    return false;
-  }
+/* ---------- câmera (vídeo sem som, frontal e traseira) ---------- */
+function nomeLado() { return lado === "user" ? "frontal" : "traseira"; }
+
+function pedirCamera() {
+  return navigator.mediaDevices.getUserMedia({
+    video: {facingMode: {ideal: lado}, width: {ideal: 640}, height: {ideal: 480}},
+    audio: false
+  });
+}
+
+function mostrarCamera(novo) {
+  stream = novo;
+  const v = $("preview");
+  v.srcObject = stream;
+  v.style.display = "block";
+  v.classList.toggle("espelho", lado === "user");  /* espelha só a prévia da frontal */
+  $("camBtn").innerText = "✖ Fechar câmera";
+  $("flipBtn").disabled = false;
+  $("status").innerText = "Câmera " + nomeLado() + " ligada (sem som).";
+  atualizarBotoes();
+}
+
+async function ligarCamera() {
   try {
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {facingMode: facing}, audio: true
-      });
-    } catch(e) {
-      /* sem microfone: tenta só vídeo */
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {facingMode: facing}, audio: false
-      });
-    }
-    $("preview").srcObject = stream;
-    $("preview").hidden = false;
-    $("camTools").hidden = false;
-    $("btnCam").classList.add("on");
-    return true;
+    mostrarCamera(await pedirCamera());
   } catch(e) {
-    $("status").innerText = "Não foi possível abrir a câmera: " + e.message;
-    return false;
+    $("status").innerText = "Não consegui abrir a câmera: " + e.message;
   }
 }
 
-function fecharCamera() {
-  if (liveOn) pararLive();
-  if (gravando) pararGravacao();
+async function trocarCamera() {
+  if (!stream) return;
+  const anterior = lado;
+  lado = lado === "user" ? "environment" : "user";
+  $("flipBtn").disabled = true;
+  try {
+    const novo = await pedirCamera();
+    const antigo = stream;
+    mostrarCamera(novo);
+    /* fecha a câmera antiga; se estava gravando, o trecho termina e é enviado */
+    antigo.getTracks().forEach(t => t.stop());
+  } catch(e) {
+    lado = anterior;
+    $("flipBtn").disabled = false;
+    $("status").innerText = "Não consegui trocar de câmera: " + e.message;
+  }
+}
+
+function desligarCamera() {
+  aoVivo = false;
+  if (recorderAtual && recorderAtual.state !== "inactive") recorderAtual.stop();
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null;
   $("preview").srcObject = null;
-  $("preview").hidden = true;
-  $("camTools").hidden = true;
-  $("btnCam").classList.remove("on");
+  $("preview").style.display = "none";
+  $("camBtn").innerText = "📷 Câmera";
+  $("flipBtn").disabled = true;
+  atualizarBotoes();
 }
 
-async function alternarCamera() {
-  if (stream) fecharCamera(); else await abrirCamera();
-}
-
-async function virarCamera() {
-  if (!stream || gravando || liveOn) {
-    if (gravando || liveOn) $("status").innerText = "Pare a gravação antes de virar a câmera.";
-    return;
+function escolherFormato() {
+  const opcoes = ["video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  for (const t of opcoes) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
   }
-  facing = facing === "environment" ? "user" : "environment";
-  stream.getTracks().forEach(t => t.stop());
-  stream = null;
-  await abrirCamera();
+  return "";
 }
 
-/* ---------- enviar mídia ---------- */
-function registrarEnviada(d, blob, kind, texto) {
-  const id = d.result.message_id;
-  enviadas.push({
-    id, date: Math.floor(Date.now()/1000), text: texto || "",
-    mine: true, url: URL.createObjectURL(blob), kind
+/* grava um trecho; se ms for informado, para sozinho */
+function gravarTrecho(ms) {
+  return new Promise(resolve => {
+    const mime = escolherFormato();
+    const pedacos = [];
+    let rec;
+    try { rec = new MediaRecorder(stream, mime ? {mimeType: mime} : {}); }
+    catch(e) { $("status").innerText = "Gravação não suportada: " + e.message; return resolve(null); }
+    recorderAtual = rec;
+    rec.ondataavailable = e => { if (e.data && e.data.size) pedacos.push(e.data); };
+    rec.onstop = () => resolve(new Blob(pedacos, {type: rec.mimeType || mime || "video/webm"}));
+    rec.start();
+    if (ms) setTimeout(() => { if (rec.state !== "inactive") rec.stop(); }, ms);
   });
-  agendar(id, Date.now());
-  carregarMensagens();
 }
 
-async function enviarFoto(blob) {
+async function enviarVideo(blob) {
+  if (!blob || blob.size < 1000) return;
+  const mp4 = blob.type.includes("mp4");
   const fd = new FormData();
   fd.append("chat_id", chat);
-  fd.append("photo", blob, "foto.jpg");
+  fd.append("supports_streaming", "true");
+  fd.append("video", blob, mp4 ? "video.mp4" : "video.webm");
   try {
-    $("status").innerText = "Enviando foto...";
-    const d = await tg("sendPhoto", {method: "POST", body: fd});
-    registrarEnviada(d, blob, "image", "");
-    $("status").innerText = "Foto enviada.";
-  } catch(e) {
-    $("status").innerText = "Erro ao enviar foto: " + e.message;
-  }
-}
-
-async function enviarVideo(blob, legenda) {
-  const mp4 = (blob.type || "").includes("mp4");
-  const nome = "video." + (mp4 ? "mp4" : "webm");
-  const montar = campo => {
-    const fd = new FormData();
-    fd.append("chat_id", chat);
-    if (campo === "video") fd.append("supports_streaming", "true");
-    if (legenda) fd.append("caption", legenda);
-    fd.append(campo, blob, nome);
-    return fd;
-  };
-  try {
-    let d;
-    try {
-      d = await tg("sendVideo", {method: "POST", body: montar("video")});
-    } catch(e) {
-      /* webm costuma não ser aceito como vídeo: manda como arquivo */
-      d = await tg("sendDocument", {method: "POST", body: montar("document")});
-    }
-    registrarEnviada(d, blob, "video", legenda || "");
-    $("status").innerText = liveOn ? "🔴 AO VIVO — trecho enviado." : "Vídeo enviado.";
+    const d = await tg("sendVideo", {method: "POST", body: fd});
+    const id = d.result.message_id;
+    enviadas.push({id, date: Math.floor(Date.now()/1000), text: "", mine: true, kind: "video", url: URL.createObjectURL(blob)});
+    agendar(id, Date.now());
+    $("status").innerText = "Vídeo enviado.";
+    carregarMensagens();
   } catch(e) {
     $("status").innerText = "Erro ao enviar vídeo: " + e.message;
   }
 }
 
-/* ---------- FOTO ---------- */
-async function tirarFoto() {
-  if (!(await abrirCamera())) return;
-  const v = $("preview");
-  if (!v.videoWidth) {
-    $("status").innerText = "Aguarde a câmera iniciar...";
-    return;
-  }
-  const c = document.createElement("canvas");
-  c.width = v.videoWidth;
-  c.height = v.videoHeight;
-  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-  c.toBlob(b => { if (b) enviarFoto(b); }, "image/jpeg", 0.9);
-}
-
-/* ---------- GRAVAÇÃO ---------- */
-function escolherMime() {
-  if (!window.MediaRecorder) return null;
-  const tipos = [
-    "video/mp4;codecs=avc1", "video/mp4",
-    "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"
-  ];
-  for (const t of tipos) if (MediaRecorder.isTypeSupported(t)) return t;
-  return "";
-}
-
-function iniciarRec(aoFim) {
-  const mime = escolherMime();
-  if (mime === null) {
-    $("status").innerText = "Gravação de vídeo não suportada neste navegador.";
-    return false;
-  }
-  const partes = [];
-  const r = new MediaRecorder(stream, mime ? {mimeType: mime} : undefined);
-  r.ondataavailable = e => { if (e.data && e.data.size) partes.push(e.data); };
-  r.onstop = () => {
-    const blob = new Blob(partes, {type: r.mimeType || mime || "video/webm"});
-    if (blob.size) aoFim(blob);
-  };
-  rec = r;
-  r.start();
-  return true;
-}
-
-function mostrarCronometro(rotulo) {
-  clearInterval(cronTimer);
-  const ini = Date.now();
-  cronTimer = setInterval(() => {
-    const s = Math.floor((Date.now() - ini) / 1000);
-    $("status").innerText = rotulo + " " + s + "s";
-  }, 500);
+function atualizarBotoes() {
+  $("recBtn").innerText = gravando ? "⏹ Parar e enviar" : "⏺ Gravar";
+  $("recBtn").className = gravando ? "red" : "";
+  $("liveBtn").innerText = aoVivo ? "⏹ Parar ao vivo" : "🔴 Ao vivo";
+  $("liveBtn").className = aoVivo ? "red" : "";
+  $("recBtn").disabled = !stream || aoVivo;
+  $("liveBtn").disabled = !stream || gravando;
 }
 
 async function alternarGravacao() {
-  if (liveOn) { $("status").innerText = "Pare a live primeiro."; return; }
-  if (gravando) { pararGravacao(); return; }
-  if (!(await abrirCamera())) return;
-  if (!iniciarRec(blob => enviarVideo(blob))) return;
+  if (!stream) return;
+  if (gravando) {
+    gravando = false;
+    atualizarBotoes();
+    if (recorderAtual && recorderAtual.state !== "inactive") recorderAtual.stop();
+    return;
+  }
   gravando = true;
-  $("btnVideo").textContent = "⏹ Parar";
-  $("btnVideo").classList.add("on");
-  mostrarCronometro("🔴 Gravando");
-}
-
-function pararGravacao() {
+  atualizarBotoes();
+  $("status").innerText = "Gravando (" + nomeLado() + ")...";
+  const blob = await gravarTrecho(0);
   gravando = false;
-  clearInterval(cronTimer);
-  $("btnVideo").textContent = "🎥 Gravar";
-  $("btnVideo").classList.remove("on");
-  if (rec && rec.state !== "inactive") rec.stop();
-  $("status").innerText = "Enviando vídeo...";
+  atualizarBotoes();
+  await enviarVideo(blob);
 }
 
-/* ---------- LIVE (trechos curtos enviados em sequência) ---------- */
-function cicloLive() {
-  if (!liveOn) return;
-  const ok = iniciarRec(blob => {
+/* "ao vivo": grava e envia trechos seguidos de 5 s */
+async function alternarAoVivo() {
+  if (!stream) return;
+  if (aoVivo) {
+    aoVivo = false;
+    atualizarBotoes();
+    if (recorderAtual && recorderAtual.state !== "inactive") recorderAtual.stop();
+    return;
+  }
+  aoVivo = true;
+  atualizarBotoes();
+  $("status").innerText = "Ao vivo: enviando trechos de " + (TRECHO_MS/1000) + " s...";
+  while (aoVivo && stream) {
+    const blob = await gravarTrecho(TRECHO_MS);
     enviarVideo(blob);
-    if (liveOn) cicloLive();
-  });
-  if (!ok) { pararLive(); return; }
-  const atual = rec;
-  liveTimer = setTimeout(() => {
-    if (atual && atual.state !== "inactive") atual.stop();
-  }, SEGMENTO_LIVE);
+  }
+  aoVivo = false;
+  atualizarBotoes();
+  $("status").innerText = "Ao vivo encerrado.";
 }
 
-async function alternarLive() {
-  if (gravando) { $("status").innerText = "Pare a gravação primeiro."; return; }
-  if (liveOn) { pararLive(); return; }
-  if (!(await abrirCamera())) return;
-  liveOn = true;
-  $("btnLive").textContent = "⏹ Parar live";
-  $("btnLive").classList.add("on");
-  mostrarCronometro("🔴 AO VIVO");
-  cicloLive();
-}
-
-function pararLive() {
-  liveOn = false;
-  clearTimeout(liveTimer);
-  clearInterval(cronTimer);
-  $("btnLive").textContent = "🔴 Live";
-  $("btnLive").classList.remove("on");
-  if (rec && rec.state !== "inactive") rec.stop(); /* envia o último trecho */
-  $("status").innerText = "Live encerrada.";
-}
-
-/* ---------- receber arquivos ---------- */
+/* ---------- receber foto / vídeo ---------- */
 async function resolverArquivo(fileId) {
   if (fileUrls[fileId]) return fileUrls[fileId];
   const d = await tg("getFile?file_id=" + encodeURIComponent(fileId));
@@ -437,20 +364,20 @@ function render() {
     const topo = document.createElement("div");
     topo.textContent = hora + (m.text ? " — " + m.text : "");
     div.appendChild(topo);
-    if (m.url) {
-      if (m.kind === "video") {
-        const vid = document.createElement("video");
-        vid.src = m.url;
-        vid.controls = true;
-        vid.playsInline = true;
-        vid.preload = "metadata";
-        div.appendChild(vid);
-      } else {
-        const img = document.createElement("img");
-        img.src = m.url;
-        img.onclick = () => window.open(m.url, "_blank");
-        div.appendChild(img);
-      }
+    if (m.url && m.kind === "video") {
+      const vid = document.createElement("video");
+      vid.src = m.url;
+      vid.muted = true;
+      vid.autoplay = true;
+      vid.loop = true;
+      vid.playsInline = true;
+      vid.controls = true;
+      div.appendChild(vid);
+    } else if (m.url) {
+      const img = document.createElement("img");
+      img.src = m.url;
+      img.onclick = () => window.open(m.url, "_blank");
+      div.appendChild(img);
     }
     box.appendChild(div);
   });
@@ -464,25 +391,20 @@ async function carregarMensagens() {
     const d = await tg("getUpdates?limit=100");
     const msgs = d.result
       .map(u => u.message)
-      .filter(m => m && (m.text || m.photo || m.video || m.video_note || m.animation) &&
-                   String(m.chat.id) === chat && m.date >= INICIO && !apagadas.has(m.message_id));
+      .filter(m => m && (m.text || m.photo || m.video || m.video_note || m.animation) && String(m.chat.id) === chat && m.date >= INICIO && !apagadas.has(m.message_id));
 
     const recebidas = [];
     for (const m of msgs) {
       const item = {id: m.message_id, date: m.date, text: m.text || m.caption || "", mine: false};
       try {
         if (m.photo) {
-          const maior = m.photo[m.photo.length - 1];
-          item.url = await resolverArquivo(maior.file_id);
-          item.kind = "image";
+          item.url = await resolverArquivo(m.photo[m.photo.length - 1].file_id);
         } else if (m.video || m.video_note || m.animation) {
           const v = m.video || m.video_note || m.animation;
           item.url = await resolverArquivo(v.file_id);
           item.kind = "video";
         }
-      } catch(e) {
-        item.text += " [mídia indisponível]";
-      }
+      } catch(e) { item.text += " [arquivo indisponível]"; }
       recebidas.push(item);
       agendar(item.id, m.date * 1000);
     }
@@ -498,14 +420,12 @@ async function carregarMensagens() {
 
 $("connect").onclick = () => { if (readCfg()) conectar(); };
 $("sendMessage").onclick = enviarMensagem;
-$("btnCam").onclick = alternarCamera;
-$("btnFoto").onclick = tirarFoto;
-$("btnVideo").onclick = alternarGravacao;
-$("btnLive").onclick = alternarLive;
-$("btnVirar").onclick = virarCamera;
+$("camBtn").onclick = () => stream ? desligarCamera() : ligarCamera();
+$("flipBtn").onclick = trocarCamera;
+$("recBtn").onclick = alternarGravacao;
+$("liveBtn").onclick = alternarAoVivo;
 $("messageText").addEventListener("input", avisarDigitando);
 $("messageText").addEventListener("keydown", e => { if (e.key === "Enter") enviarMensagem(); });
-window.addEventListener("pagehide", fecharCamera);
 
 loadCfg();
 </script>
