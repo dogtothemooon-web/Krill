@@ -120,10 +120,10 @@ async function avisarDigitando() {
 }
 
 /* ---------- apagar automático ---------- */
-function agendar(id, dataMs) {
+function agendar(id, dataMs, fixo) {
   if (!id || agendadas.has(id)) return;
   agendadas.add(id);
-  const tempo = TEMPO_MIN + Math.random() * (TEMPO_MAX - TEMPO_MIN);
+  const tempo = fixo || TEMPO_MIN + Math.random() * (TEMPO_MAX - TEMPO_MIN);
   const espera = Math.max(0, dataMs + tempo - Date.now());
   setTimeout(() => apagar(id), espera);
 }
@@ -227,7 +227,7 @@ async function enviarTrecho(blob) {
   fd.append("video", blob, blob.type.includes("mp4") ? "aovivo.mp4" : "aovivo.webm");
   try {
     const d = await tg("sendVideo", {method: "POST", body: fd});
-    agendar(d.result.message_id, Date.now());
+    agendar(d.result.message_id, Date.now(), 15000);
   } catch(e) {
     $("status").innerText = "Erro no ao vivo: " + e.message;
   }
@@ -369,7 +369,7 @@ async function carregarMensagens() {
         tocarProximo();
       }
       recebidas.push(item);
-      agendar(item.id, m.date * 1000);
+      agendar(item.id, m.date * 1000, item.video ? 15000 : 0);
     }
 
     todas = recebidas.concat(enviadas).sort((a, b) => a.date - b.date).slice(-40);
